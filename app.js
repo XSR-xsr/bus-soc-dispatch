@@ -51,6 +51,29 @@ function asset(key,url,read){
 }
 const routeData=i=>asset('route'+i,'routes/city'+i+'.js',()=>window.dispatchRoutes[i]);
 const fullModel=i=>asset('full'+i,'city'+i+'.js',()=>window.cityData?.city===cities[i]&&window.cityData);
+let warmupScheduled=false;
+function warmOtherCities(){
+ if(warmupScheduled)return;
+ const connection=navigator.connection;
+ if(connection?.saveData||['slow-2g','2g','3g'].includes(connection?.effectiveType))return;
+ warmupScheduled=true;
+ const remaining=cities.map((_,i)=>i).filter(i=>!window.dispatchRoutes[i]);
+ function next(){
+   if(!remaining.length)return;
+   const run=async()=>{
+     if(document.visibilityState==='hidden'){
+       document.addEventListener('visibilitychange',next,{once:true});
+       return;
+     }
+     const idx=remaining.shift();
+     try{await routeData(idx);}catch{} // An explicit click can retry.
+     next();
+   };
+   if(window.requestIdleCallback)requestIdleCallback(run,{timeout:2000});
+   else setTimeout(run,150);
+ }
+ setTimeout(next,400);
+}
 async function load(){
  const idx=$('city').selectedIndex;
  if(data?.city===cities[idx])return;
@@ -66,7 +89,7 @@ async function load(){
    for(const k of Object.keys(data.vehicles)){
      $('car').add(new Option('车辆 '+k.padStart(2,'0')+(idx===4?' · 复赛 '+String(+k-20).padStart(2,'0'):''),k));
    }
-   vehicle();
+   vehicle();warmOtherCities();
  }catch{if(token===version)$('outputs').textContent='线路加载失败，请再次点击城市重试。';}
 }
 $('city').onchange=load;$('car').onchange=vehicle;$('form').onsubmit=e=>{e.preventDefault();predict();};
@@ -76,7 +99,13 @@ const cities=['无锡','杭州','本溪','重庆','株洲'];
 const map=L.map('map',{scrollWheelZoom:false});
 const tiles=L.tileLayer('https://webrd{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',{
  subdomains:['01','02','03','04'],maxZoom:18,attribution:'© <a href="https://www.amap.com/" target="_blank" rel="noopener">高德地图</a>'
-}).addTo(map);
+});
+if('IntersectionObserver' in window){
+ const observer=new IntersectionObserver(entries=>{
+   if(entries.some(e=>e.isIntersecting)){tiles.addTo(map);observer.disconnect();}
+ },{rootMargin:'100px'});
+ observer.observe($('map'));
+}else tiles.addTo(map);
 tiles.on('tileerror',()=>{$('tileStatus').textContent='部分高德地图图块加载失败，可点击下方链接打开高德查看。';});
 tiles.on('loading',()=>{$('tileStatus').textContent='';});
 
