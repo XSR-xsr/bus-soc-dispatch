@@ -1,13 +1,31 @@
 const $=id=>document.getElementById(id);
 const number=id=>Number($(id).value);
-function predict(){
+let requestId=0;
+async function predict(){
  if(!data||!$('form').reportValidity())return;
+ const job=++requestId, state=version, car=$('car').value, dir=direction;
  let arrival=number('soc'),distance=0,seconds=0;
  const limit=number('reserve'),start=number('from'),end=number('to');
  for(let i=start;i<end;i++){
    const a=indices[i],b=indices[i+1];
    const interval=a>=0&&b>a?{origin:a,seconds:trip.seconds[b]-trip.seconds[a],distance:trackKm[b]-trackKm[a]}:null;
-   const leg=estimate(data,$('car').value,direction,stops[i],stops[i+1],arrival,interval);
+   let leg;
+   if(measuredStops){
+     const profile=trip.profiles[i],socFeature=clip((arrival/100-data.mean)/data.std,-5,5);
+     const trees=profile.steps.find(([cut])=>arrival<=cut)[1];
+     let neural=data.b;
+     profile.offsets.forEach((offset,k)=>{neural+=Math.max(0,offset+data.weights[k]*socFeature)*data.v[k];});
+     leg={arrival:clip(arrival-trees-neural*data.scale,0,100),...interval};
+   }else{
+     $('outputs').textContent='正在匹配自定义站点…';
+     let full;
+     try{full=await fullModel($('city').selectedIndex);}catch{
+       if(job===requestId&&state===version)$('outputs').textContent='完整模型加载失败，请重新运行预测。';
+       return;
+     }
+     if(job!==requestId||state!==version)return;
+     leg=estimate(full,car,dir,stops[i],stops[i+1],arrival,interval);
+   }
    if(!leg){$('outputs').textContent='站点 '+(i+1)+' 至站点 '+(i+2)+' 未匹配到可用的出站遥测或同向历史片段。请核对行驶方向及站点位置，或在站点设置中选择“使用实测站序”。';return;}
    arrival=leg.arrival;distance+=leg.distance;seconds+=leg.seconds;
    if(arrival<=0&&i+1<end){$('outputs').textContent='预计到站点 '+(i+2)+' 前电量将耗尽，请提前调度充电。';return;}
@@ -20,12 +38,36 @@ function predict(){
  <div><small>参考用时</small><strong>${Math.ceil(seconds/60)}<em>分钟</em></strong></div></div>
  <div class="advice${tone}"><b>调度建议</b><span>${advice}</span></div>`;
 }
+window.dispatchRoutes=[];
+const requests=new Map();
+function asset(key,url,read){
+ if(requests.has(key))return requests.get(key);
+ const pending=new Promise((resolve,reject)=>{
+   const tag=document.createElement('script');tag.src=url;
+   tag.onload=()=>{const value=read();tag.remove();value?resolve(value):reject(new Error(url));};
+   tag.onerror=()=>{tag.remove();reject(new Error(url));};document.head.append(tag);
+ }).catch(error=>{requests.delete(key);throw error;});
+ requests.set(key,pending);return pending;
+}
+const routeData=i=>asset('route'+i,'routes/city'+i+'.js',()=>window.dispatchRoutes[i]);
+const fullModel=i=>asset('full'+i,'city'+i+'.js',()=>window.cityData?.city===cities[i]&&window.cityData);
 async function load(){
- document.querySelectorAll('#cities button').forEach((b,i)=>b.setAttribute('aria-pressed',i===$('city').selectedIndex));
- const token=++version,idx=$('city').selectedIndex;data=null;$('car').replaceChildren();$('outputs').textContent='正在加载城市模型…';
- const tag=document.createElement('script');tag.src='city'+idx+'.js';
- tag.onload=()=>{if(token!==version)return;data=window.cityData;Object.keys(data.cars).forEach(k=>$('car').add(new Option('车辆 '+k.padStart(2,'0')+(idx===4?' · 复赛 '+String(+k-20).padStart(2,'0'):''),k)));$('mapCity').textContent=cities[idx]+' / 线路示意';vehicle();};
- tag.onerror=()=>{if(token===version)$('outputs').textContent='城市模型加载失败，请刷新后重试。';};document.head.append(tag);
+ const idx=$('city').selectedIndex;
+ if(data?.city===cities[idx])return;
+ const token=++version;
+ document.querySelectorAll('#cities button').forEach((b,i)=>b.setAttribute('aria-pressed',i===idx));
+ data=null;
+ $('car').replaceChildren();
+ $('outputs').textContent='正在加载'+cities[idx]+'线路…';
+ try{
+   const next=window.dispatchRoutes[idx]||await routeData(idx);
+   if(token!==version)return;
+   data=next;
+   for(const k of Object.keys(data.vehicles)){
+     $('car').add(new Option('车辆 '+k.padStart(2,'0')+(idx===4?' · 复赛 '+String(+k-20).padStart(2,'0'):''),k));
+   }
+   vehicle();
+ }catch{if(token===version)$('outputs').textContent='线路加载失败，请再次点击城市重试。';}
 }
 $('city').onchange=load;$('car').onchange=vehicle;$('form').onsubmit=e=>{e.preventDefault();predict();};
 
@@ -56,7 +98,7 @@ function fromAmap(lon,lat){
 }
 const overlay=L.layerGroup().addTo(map);
 const routeKey=()=>['station-plan-v1',$('city').selectedIndex,$('car').value,direction].join('-');
-let trip, indices=[], trackKm=[];
+let trip, measuredStops, measured=[], selectionLine, markers=[], indices=[], trackKm=[];
 function matchTrack(points){
  let previous=-1;
  return points.map(point=>{
@@ -73,8 +115,10 @@ function valid(points){return Array.isArray(points)&&points.length>=2&&points.ev
 function vehicle(){
  if(!data)return;
  let saved;try{saved=JSON.parse(localStorage.getItem(routeKey()));}catch{}
- trip=window.recordedTrips[$('car').value][direction];
+ trip=data.vehicles[$('car').value][direction];
+ measured=trip.path.map(point=>toAmap(point).reverse());
  const custom=valid(saved);
+ measuredStops=!custom;
  stops=custom?saved:trip.marks.map(index=>trip.path[index]);
  indices=custom?matchTrack(stops):trip.marks;
  trackKm=[0];
@@ -85,25 +129,31 @@ function vehicle(){
  $('msg').textContent=valid(saved)?'已载入本机站序':'已载入实测行程停靠点';
  $('points').value=stops.map(p=>p.join(',')).join('\n');
  $('from').replaceChildren(...stops.slice(0,-1).map((_,i)=>new Option('站点 '+(i+1),i)));
- targets();predict();
+ setupRoute();targets();predict();
 }
 function targets(){
  const origin=number('from');
  $('to').replaceChildren(...stops.slice(origin+1).map((_,i)=>new Option('站点 '+(origin+i+2),origin+i+1)));
  selectTrip();
 }
+function setupRoute(){
+ overlay.clearLayers();
+ L.polyline(measured,{color:'#526e8b',weight:4,opacity:.72}).addTo(overlay);
+ selectionLine=L.polyline([],{color:'#006bec',weight:5}).addTo(overlay);
+ const coords=stops.map(point=>toAmap(point).reverse());
+ markers=coords.map((point,i)=>L.marker(point,{icon:L.divIcon({className:'station',html:String(i+1),iconSize:[26,26]}),title:'站点 '+(i+1)}).addTo(overlay).bindTooltip('站点 '+(i+1)));
+ map.fitBounds(L.latLngBounds(coords.concat(measured)),{padding:[32,32],maxZoom:17,animate:false});
+}
 function selectTrip(){
- const start=number('from'),end=number('to'),coords=stops.map(point=>toAmap(point).reverse());
+ ++requestId;
+ if(!data)return;
+ const start=number('from'),end=number('to');
  const location=toAmap(stops[end]).join(',');
  $('amapLink').href='https://uri.amap.com/marker?'+new URLSearchParams({position:location,name:'目标站点 '+(end+1),coordinate:'gaode',src:'公交站间智调'});
- overlay.clearLayers();
- const measured=trip.path.map(point=>toAmap(point).reverse());
- L.polyline(measured,{color:'#526e8b',weight:4,opacity:.72}).addTo(overlay);
  const onTrack=indices.slice(start,end+1).every(index=>index>=0);
- if(onTrack)L.polyline(measured.slice(indices[start],indices[end]+1),{color:'#006bec',weight:5}).addTo(overlay);
+ selectionLine.setLatLngs(onTrack?measured.slice(indices[start],indices[end]+1):[]);
  $('trackStatus').textContent=onTrack?'蓝线为所选区间的实测 GPS 轨迹':'所选站点偏离本次实测轨迹，仅显示原车轨迹';
- coords.forEach((point,i)=>L.marker(point,{icon:L.divIcon({className:'station '+(i===start?'start':i===end?'end':''),html:String(i+1),iconSize:[26,26]}),title:'站点 '+(i+1)}).addTo(overlay).bindTooltip('站点 '+(i+1)));
- map.fitBounds(L.latLngBounds(coords.concat(measured)),{padding:[32,32],maxZoom:17});
+ markers.forEach((marker,i)=>{const el=marker.getElement();el.classList.toggle('start',i===start);el.classList.toggle('end',i===end);});
  $('coords').textContent=($('msg').textContent.includes('示例')?'示例站序 · ':'')+'站点 '+(start+1)+'（'+stops[start].join(', ')+'） → 站点 '+(end+1)+'（'+stops[end].join(', ')+'）';
  $('outputs').textContent='站间区间已更新，请运行预测。';
 }
@@ -115,10 +165,11 @@ $('save').onclick=()=>{
 };
 map.on('click',e=>{if($('editor').open&&data){const p=e.latlng;$('points').value=[$('points').value.trim(),fromAmap(p.lng,p.lat).map(v=>v.toFixed(6)).join(',')].filter(Boolean).join('\n');$('msg').textContent='已追加坐标，点击保存生效。';}});
 $('from').onchange=targets;$('to').onchange=selectTrip;
-for(const id of ['soc','reserve'])$(id).oninput=()=>{$('outputs').textContent='参数已修改，请重新运行预测。';};
-document.querySelectorAll('.tabs button').forEach((b,i)=>b.onclick=()=>{if(!data)return;direction=i;document.querySelectorAll('.tabs button').forEach((t,j)=>t.setAttribute('aria-pressed',i===j));vehicle();});
+for(const id of ['soc','reserve'])$(id).oninput=()=>{++requestId;$('outputs').textContent='参数已修改，请重新运行预测。';};
+document.querySelectorAll('.tabs button').forEach((b,i)=>b.onclick=()=>{if(!data||i===direction)return;direction=i;document.querySelectorAll('.tabs button').forEach((t,j)=>t.setAttribute('aria-pressed',i===j));vehicle();});
 for(const [i,cityName] of cities.entries()){
  const button=document.createElement('button');button.type='button';button.textContent=cityName;
+ button.onpointerenter=()=>routeData(i).catch(()=>{});
  button.onclick=()=>{$('city').selectedIndex=i;load();};$('cities').append(button);
 }
 load();

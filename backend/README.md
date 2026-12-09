@@ -31,3 +31,4 @@ python backend/training/train.py
 ```
 
 仅重训一个城市时可附加城市名，例如 python backend/training/train.py 杭州。训练结果写入仓库根目录的 city0.js 至 city4.js。
+模型或轨迹更新后，在仓库根目录执行 node backend/build-routes.cjs，生成浏览器按城市加载的 routes 资源。默认站间固定输入预先代入联合模型，SOC 仍在预测时参与计算。自定义站序按需加载完整模型。
