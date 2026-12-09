@@ -43,5 +43,9 @@ for(let city=0;city<5;city++){
     bundle.vehicles[car]=trips[car].map((leg,direction)=>({...leg,profiles:leg.marks.slice(0,-1).map((i,k)=>profile(model,model.departures[car][direction][i],leg,i,leg.marks[k+1]))}));
   }
   fs.mkdirSync(path.join(root,'routes'),{recursive:true});
-  fs.writeFileSync(path.join(root,'routes','city'+city+'.js'),'window.dispatchRoutes['+city+']='+JSON.stringify(bundle));
+  const {vehicles,...parameters}=bundle;
+  for(const [car,legs] of Object.entries(vehicles)){
+    fs.writeFileSync(path.join(root,'routes','bus'+car+'.js'),
+      'window.busRoutes['+car+']='+JSON.stringify({...parameters,legs}));
+  }
 }

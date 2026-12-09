@@ -46,3 +46,11 @@ footer{font-size:13px;color:var(--muted);margin:18px 0 0}
 #cities button{background:#edf3fa;color:#345573;padding:9px 1px;font-size:15px}
 #cities button[aria-pressed=true]{background:#145fcc;color:white;font-weight:bold}
 select[hidden]{display:none}
+
+@media(max-width:800px){
+ .intro{background:linear-gradient(115deg,#09366a,#185c9d)}
+ .intro::before{mask-image:none;background-position:center;border-radius:inherit}
+ .intro::after{background:linear-gradient(105deg,#082e5df5 10%,#093a71c9 46%,transparent 84%)}
+ .result,.geo,form,.station{box-shadow:none}
+ button,select,summary,a{touch-action:manipulation}
+}

@@ -38,7 +38,7 @@ async function predict(){
  <div><small>参考用时</small><strong>${Math.ceil(seconds/60)}<em>分钟</em></strong></div></div>
  <div class="advice${tone}"><b>调度建议</b><span>${advice}</span></div>`;
 }
-window.dispatchRoutes=[];
+window.busRoutes=[];
 const requests=new Map();
 function asset(key,url,read){
  if(requests.has(key))return requests.get(key);
@@ -49,7 +49,7 @@ function asset(key,url,read){
  }).catch(error=>{requests.delete(key);throw error;});
  requests.set(key,pending);return pending;
 }
-const routeData=i=>asset('route'+i,'routes/city'+i+'.js',()=>window.dispatchRoutes[i]);
+const busData=id=>asset('bus'+id,'routes/bus'+id+'.js',()=>window.busRoutes[id]);
 const fullModel=i=>asset('full'+i,'city'+i+'.js',()=>window.cityData?.city===cities[i]&&window.cityData);
 let warmupScheduled=false;
 function warmOtherCities(){
@@ -57,7 +57,7 @@ function warmOtherCities(){
  const connection=navigator.connection;
  if(connection?.saveData||['slow-2g','2g','3g'].includes(connection?.effectiveType))return;
  warmupScheduled=true;
- const remaining=cities.map((_,i)=>i).filter(i=>!window.dispatchRoutes[i]);
+ const remaining=cities.map((_,i)=>i*5+1).filter(id=>!window.busRoutes[id]);
  function next(){
    if(!remaining.length)return;
    const run=async()=>{
@@ -66,7 +66,7 @@ function warmOtherCities(){
        return;
      }
      const idx=remaining.shift();
-     try{await routeData(idx);}catch{} // An explicit click can retry.
+     try{await busData(idx);}catch{} // An explicit click can retry.
      next();
    };
    if(window.requestIdleCallback)requestIdleCallback(run,{timeout:2000});
@@ -77,37 +77,59 @@ function warmOtherCities(){
 async function load(){
  const idx=$('city').selectedIndex;
  if(data?.city===cities[idx])return;
- const token=++version;
- document.querySelectorAll('#cities button').forEach((b,i)=>b.setAttribute('aria-pressed',i===idx));
- data=null;
+ document.querySelectorAll('#cities button').forEach((button,i)=>button.setAttribute('aria-pressed',i===idx));
  $('car').replaceChildren();
- $('outputs').textContent='正在加载'+cities[idx]+'线路…';
- try{
-   const next=window.dispatchRoutes[idx]||await routeData(idx);
-   if(token!==version)return;
-   data=next;
-   for(const k of Object.keys(data.vehicles)){
-     $('car').add(new Option('车辆 '+k.padStart(2,'0')+(idx===4?' · 复赛 '+String(+k-20).padStart(2,'0'):''),k));
-   }
-   vehicle();warmOtherCities();
- }catch{if(token===version)$('outputs').textContent='线路加载失败，请再次点击城市重试。';}
+ for(let n=1;n<=5;n++){
+   const id=idx*5+n;
+   $('car').add(new Option('车辆 '+String(id).padStart(2,'0')+(idx===4?' · 复赛 '+String(n).padStart(2,'0'):''),id));
+ }
+ loadVehicle();
 }
-$('city').onchange=load;$('car').onchange=vehicle;$('form').onsubmit=e=>{e.preventDefault();predict();};
+async function loadVehicle(){
+ const token=++version,id=number('car');
+ data=null;
+ $('outputs').textContent='正在加载车辆 '+id+' 的线路…';
+ try{
+   const next=window.busRoutes[id]||await busData(id);
+   if(token!==version)return;
+   data=next;vehicle();warmOtherCities();
+ }catch{if(token===version)$('outputs').textContent='线路加载失败，请重新选择城市或车辆。';}
+}
+$('city').onchange=load;$('car').onchange=loadVehicle;$('form').onsubmit=e=>{e.preventDefault();predict();};
 
 let data, version=0, direction=0, stops=[];
 const cities=['无锡','杭州','本溪','重庆','株洲'];
-const map=L.map('map',{scrollWheelZoom:false});
-const tiles=L.tileLayer('https://webrd{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',{
- subdomains:['01','02','03','04'],maxZoom:18,attribution:'© <a href="https://www.amap.com/" target="_blank" rel="noopener">高德地图</a>'
-});
+let map,overlay,mapVisible=false,mapLoading=false,rendered=null;
+async function showMap(){
+ if(mapLoading)return;
+ mapLoading=true;
+ try{
+   if(!map){
+     if(!$('mapStyles')){
+       const link=document.createElement('link');link.id='mapStyles';link.rel='stylesheet';link.href='vendor/leaflet.css';document.head.append(link);
+     }
+     await asset('leaflet','vendor/leaflet.js',()=>window.L);
+     map=L.map('map',{scrollWheelZoom:false,preferCanvas:true,zoomAnimation:false,fadeAnimation:false,markerZoomAnimation:false});
+     const tiles=L.tileLayer('https://webrd{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',{
+       subdomains:['01','02','03','04'],maxZoom:18,keepBuffer:1,updateWhenIdle:true,attribution:'© <a href="https://www.amap.com/" target="_blank" rel="noopener">高德地图</a>'
+     }).addTo(map);
+     tiles.on('tileerror',()=>{$('tileStatus').textContent='部分高德地图图块加载失败，可点击下方链接打开高德查看。';});
+     tiles.on('loading',()=>{$('tileStatus').textContent='';});
+     overlay=L.layerGroup().addTo(map);
+     map.on('click',e=>{if($('editor').open&&data){const p=e.latlng;$('points').value=[$('points').value.trim(),fromAmap(p.lng,p.lat).map(v=>v.toFixed(6)).join(',')].filter(Boolean).join('\n');$('msg').textContent='已追加坐标，点击保存生效。';}});
+   }
+   if(mapVisible&&data){setupRoute();drawSelection();}
+ }catch{$('tileStatus').textContent='地图资源加载失败，点击地图区域重试。';}
+ finally{mapLoading=false;}
+}
+$('map').addEventListener('click',()=>{if(!map)showMap();});
 if('IntersectionObserver' in window){
  const observer=new IntersectionObserver(entries=>{
-   if(entries.some(e=>e.isIntersecting)){tiles.addTo(map);observer.disconnect();}
- },{rootMargin:'100px'});
+   mapVisible=entries[entries.length-1].isIntersecting;
+   if(mapVisible)showMap();
+ },{rootMargin:'80px'});
  observer.observe($('map'));
-}else tiles.addTo(map);
-tiles.on('tileerror',()=>{$('tileStatus').textContent='部分高德地图图块加载失败，可点击下方链接打开高德查看。';});
-tiles.on('loading',()=>{$('tileStatus').textContent='';});
+}else{mapVisible=true;showMap();}
 
 // Competition GPS values stay in WGS84. Only the display layer uses GCJ-02.
 function toAmap([lon,lat]){
@@ -125,7 +147,7 @@ function fromAmap(lon,lat){
  for(let i=0;i<4;i++){const [gx,gy]=toAmap([x,y]);x+=lon-gx;y+=lat-gy;}
  return [x,y];
 }
-const overlay=L.layerGroup().addTo(map);
+
 const routeKey=()=>['station-plan-v1',$('city').selectedIndex,$('car').value,direction].join('-');
 let trip, measuredStops, measured=[], selectionLine, markers=[], indices=[], trackKm=[];
 function matchTrack(points){
@@ -144,21 +166,21 @@ function valid(points){return Array.isArray(points)&&points.length>=2&&points.ev
 function vehicle(){
  if(!data)return;
  let saved;try{saved=JSON.parse(localStorage.getItem(routeKey()));}catch{}
- trip=data.vehicles[$('car').value][direction];
- measured=trip.path.map(point=>toAmap(point).reverse());
+ trip=data.legs[direction];rendered=null;
  const custom=valid(saved);
  measuredStops=!custom;
  stops=custom?saved:trip.marks.map(index=>trip.path[index]);
  indices=custom?matchTrack(stops):trip.marks;
  trackKm=[0];
  for(let i=1;i<trip.path.length;i++)trackKm.push(trackKm[i-1]+km(...trip.path[i-1],...trip.path[i]));
- $('tripInfo').textContent=trip.start+' — '+trip.end.slice(11)+' · '+trackKm.at(-1).toFixed(1)+' km · '+trip.path.length+' 个 GPS 采样点';
+ $('tripInfo').textContent=trip.start+' — '+trip.end.slice(11)+' · '+trackKm[trackKm.length-1].toFixed(1)+' km · '+trip.path.length+' 个 GPS 采样点';
  $('stopInfo').textContent=custom?'本机自定义站序 · '+stops.length+' 站':'实测行程 · '+stops.length+' 个编号点（含起终点）。中途点由低速停留推定，可能包含路口停车。';
  $('mapCity').textContent=cities[$('city').selectedIndex]+' · '+(direction?'返程':'去程');
  $('msg').textContent=valid(saved)?'已载入本机站序':'已载入实测行程停靠点';
  $('points').value=stops.map(p=>p.join(',')).join('\n');
  $('from').replaceChildren(...stops.slice(0,-1).map((_,i)=>new Option('站点 '+(i+1),i)));
- setupRoute();targets();predict();
+ if(mapVisible&&map)setupRoute();
+ targets();predict();
 }
 function targets(){
  const origin=number('from');
@@ -166,6 +188,8 @@ function targets(){
  selectTrip();
 }
 function setupRoute(){
+ if(rendered===stops)return;
+ rendered=stops;measured=trip.path.map(point=>toAmap(point).reverse());
  overlay.clearLayers();
  L.polyline(measured,{color:'#526e8b',weight:4,opacity:.72}).addTo(overlay);
  selectionLine=L.polyline([],{color:'#006bec',weight:5}).addTo(overlay);
@@ -173,6 +197,12 @@ function setupRoute(){
  markers=coords.map((point,i)=>L.marker(point,{icon:L.divIcon({className:'station',html:String(i+1),iconSize:[26,26]}),title:'站点 '+(i+1)}).addTo(overlay).bindTooltip('站点 '+(i+1)));
  map.fitBounds(L.latLngBounds(coords.concat(measured)),{padding:[32,32],maxZoom:17,animate:false});
 }
+function drawSelection(){
+ const start=number('from'),end=number('to');
+ const onTrack=indices.slice(start,end+1).every(index=>index>=0);
+ selectionLine.setLatLngs(onTrack?measured.slice(indices[start],indices[end]+1):[]);
+ markers.forEach((marker,i)=>{const el=marker.getElement();el.classList.toggle('start',i===start);el.classList.toggle('end',i===end);});
+ }
 function selectTrip(){
  ++requestId;
  if(!data)return;
@@ -180,9 +210,8 @@ function selectTrip(){
  const location=toAmap(stops[end]).join(',');
  $('amapLink').href='https://uri.amap.com/marker?'+new URLSearchParams({position:location,name:'目标站点 '+(end+1),coordinate:'gaode',src:'公交站间智调'});
  const onTrack=indices.slice(start,end+1).every(index=>index>=0);
- selectionLine.setLatLngs(onTrack?measured.slice(indices[start],indices[end]+1):[]);
  $('trackStatus').textContent=onTrack?'蓝线为所选区间的实测 GPS 轨迹':'所选站点偏离本次实测轨迹，仅显示原车轨迹';
- markers.forEach((marker,i)=>{const el=marker.getElement();el.classList.toggle('start',i===start);el.classList.toggle('end',i===end);});
+ if(mapVisible&&map)drawSelection();
  $('coords').textContent=($('msg').textContent.includes('示例')?'示例站序 · ':'')+'站点 '+(start+1)+'（'+stops[start].join(', ')+'） → 站点 '+(end+1)+'（'+stops[end].join(', ')+'）';
  $('outputs').textContent='站间区间已更新，请运行预测。';
 }
@@ -192,13 +221,13 @@ $('save').onclick=()=>{
  try{localStorage.setItem(routeKey(),JSON.stringify(pts));}catch{$('msg').textContent='浏览器未能保存站序。';return;}
  vehicle();
 };
-map.on('click',e=>{if($('editor').open&&data){const p=e.latlng;$('points').value=[$('points').value.trim(),fromAmap(p.lng,p.lat).map(v=>v.toFixed(6)).join(',')].filter(Boolean).join('\n');$('msg').textContent='已追加坐标，点击保存生效。';}});
+
 $('from').onchange=targets;$('to').onchange=selectTrip;
 for(const id of ['soc','reserve'])$(id).oninput=()=>{++requestId;$('outputs').textContent='参数已修改，请重新运行预测。';};
 document.querySelectorAll('.tabs button').forEach((b,i)=>b.onclick=()=>{if(!data||i===direction)return;direction=i;document.querySelectorAll('.tabs button').forEach((t,j)=>t.setAttribute('aria-pressed',i===j));vehicle();});
 for(const [i,cityName] of cities.entries()){
  const button=document.createElement('button');button.type='button';button.textContent=cityName;
- button.onpointerenter=()=>routeData(i).catch(()=>{});
+ if(matchMedia('(hover:hover)').matches)button.onpointerenter=()=>busData(i*5+1).catch(()=>{});
  button.onclick=()=>{$('city').selectedIndex=i;load();};$('cities').append(button);
 }
 load();
