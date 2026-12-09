@@ -41,3 +41,8 @@ footer{font-size:13px;color:var(--muted);margin:18px 0 0}
 @media(max-width:800px){.mast,main{width:94%}.mast{gap:20px}.layout{grid-template-columns:1fr}.mast small{display:none}.intro p{max-width:55%}.intro:before{inset:0 0 0 45%}}
 @media(max-width:520px){.mast{justify-content:space-between;gap:5px}.brand{font-size:17px}nav{gap:9px}nav a{font-size:13px}main{padding:12px 0}.intro{padding:18px 14px 72px}.intro p{max-width:87%}.intro:before{inset:46% 0 0 30%;mask-image:linear-gradient(145deg,transparent,black 40%)}.coverage{margin-top:10px}.coverage span+span{margin-left:8px;padding-left:8px}.metrics{gap:6px}.metrics>div+div{padding-left:8px}.advice{display:block}.advice b{margin-right:8px}#map{height:320px}.legend span{margin:0}.heading small{font-size:12px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+#cities{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin:6px 0 12px}
+#cities button{background:#edf3fa;color:#345573;padding:9px 1px;font-size:15px}
+#cities button[aria-pressed=true]{background:#145fcc;color:white;font-weight:bold}
+select[hidden]{display:none}
